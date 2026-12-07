@@ -10,7 +10,7 @@ import os
 # ---------------------------------------------------------
 # [설정] 날짜 및 기본 정보 세팅
 # ---------------------------------------------------------
-kst_time = datetime.datetime.utcnow() + datetime.timedelta(hours=9)
+kst_time = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))
 monday = kst_time - datetime.timedelta(days=kst_time.weekday())
 days_str = ["월", "화", "수", "목", "금", "토", "일"]
 
@@ -81,87 +81,48 @@ for i in range(7):
 
 print("🔍 한양대 학식 주간 식단표 단일 크롤링을 시도합니다...")
 
-weekly_url = "https://fnb.hanyang.ac.kr/front/fnbmMdMenu"
-
-def parse_dorm_week(html, expected_monday):
-    # Use visible text boundaries rather than undocumented CSS classes.
-    soup = BeautifulSoup(html, 'html.parser')
-    for node in soup(["script", "style", "noscript"]):
-        node.decompose()
-    tokens = [" ".join(t.split()) for t in soup.stripped_strings]
-    tokens = [t for t in tokens if t]
-    target = "제2학생생활관 식당"
-    week_heading = re.compile(r"^이번주\s*메뉴$")
-    date_pattern = re.compile(r"(\d{4}-\d{2}-\d{2})\s*\(월요일\)\s*~\s*(\d{4}-\d{2}-\d{2})")
-    # The weekly modal follows the dorm restaurant information.
-    candidates = []
-    for i, token in enumerate(tokens):
-        if token != target:
+# ERICA 창의인재원: official dorm homepage links to re13.
+weekly_url = "https://www.hanyang.ac.kr/web/www/re13"
+session = requests.Session()
+session.headers.update(headers)
+portlet = "_kr_ac_hanyang_cafe_web_portlet_CafePortlet_"
+for i, key in enumerate(day_keys):
+    date = monday + datetime.timedelta(days=i)
+    params = {
+        "p_p_id": "kr_ac_hanyang_cafe_web_portlet_CafePortlet",
+        "p_p_lifecycle": "0", "p_p_state": "normal", "p_p_mode": "view",
+        portlet + "sMenuDate": date.strftime("%Y/%m/%d"),
+        portlet + "action": "view",
+    }
+    response = session.get(weekly_url, params=params, timeout=30)
+    print(f"ERICA {key}: HTTP {response.status_code}")
+    response.raise_for_status()
+    soup = BeautifulSoup(response.content, "html.parser")
+    if "fnb.hanyang.ac.kr" in response.url:
+        raise ValueError("Unexpected Seoul campus redirect")
+    # The public hanyang.life legacy scraper uses h3 and its next sibling.
+    for heading in soup.find_all("h3"):
+        title = heading.get_text(" ", strip=True)
+        meal = next((m for m in ("조식", "중식", "석식") if m in title), None)
+        if not meal and "천원" in title:
+            meal = "조식"
+        if not meal:
             continue
-        for j in range(i + 1, len(tokens)):
-            if tokens[j] in (target, "신소재공학관 식당"):
-                break
-            if week_heading.fullmatch(tokens[j]) or tokens[j:j+2] == ['이번주', '메뉴']:
-                candidates.append(j)
-                break
-    if len(candidates) != 1:
-        raise ValueError(f"Expected one dorm weekly menu, found {len(candidates)}")
-    start = candidates[0]
-    date_idx = None
-    for j in range(start + 1, min(start + 12, len(tokens))):
-        match = date_pattern.search(" ".join(tokens[j:j+5]))
-        if match:
-            if match.group(1) != expected_monday:
-                raise ValueError(f"Source week {match.group(1)} != {expected_monday}")
-            # Find the first weekday after the date range.
-            date_idx = j
-            break
-    if date_idx is None:
-        raise ValueError("Dorm weekly date range missing")
-    result = {key: [] for key in day_keys}
-    current_day = None
-    current_meal = None
-    chunks = []
-    seen_days = []
-    def flush():
-        if current_day is not None and current_meal and chunks:
-            raw = " ".join(chunks).strip()
-            if raw and raw not in ("-", ".", "등록된 메뉴가 없습니다."):
-                result[day_keys[current_day]].append({"type": current_meal, "raw_text": raw})
-    for token in tokens[date_idx:]:
-        if token in ("신소재공학관 식당", "이번주 메뉴", "이번주메뉴") or (token == "닫기" and current_day is not None):
-            break
-        if token in days_str:
-            flush()
-            idx = days_str.index(token)
-            if seen_days and idx <= seen_days[-1]:
-                raise ValueError("Unexpected weekday order")
-            seen_days.append(idx)
-            current_day, current_meal, chunks = idx, None, []
-        elif token in ("조식", "중식", "석식") and current_day is not None:
-            flush()
-            current_meal, chunks = token, []
-        elif current_meal and current_day is not None:
-            if token == "204":
-                break
-            chunks.append(token)
-    flush()
-    if seen_days != list(range(6)) and seen_days != list(range(7)):
-        raise ValueError(f"Incomplete dorm weekly menu: {seen_days}")
-    count = sum(map(len, result.values()))
-    if count == 0:
-        raise ValueError("No dorm meals found; refusing to overwrite JSON")
-    for key, meals in result.items():
-        types = [meal["type"] for meal in meals]
-        if len(types) != len(set(types)):
-            raise ValueError(f"Duplicate meal types: {key}")
-    print(f"Parsed {count} dorm meals for {expected_monday}")
-    return result
-
-response = requests.get(weekly_url, headers=headers, timeout=30)
-response.raise_for_status()
-crawled_data = parse_dorm_week(response.text, monday.strftime('%Y-%m-%d'))
-
+        sibling = heading.find_next_sibling()
+        if sibling is None:
+            continue
+        raw = " ".join(sibling.stripped_strings)
+        raw = re.sub(r"\\s+", " ", raw).strip()
+        if len(raw) <= 5 or "확인 가능합니다" in raw or "등록된 메뉴가 없습니다" in raw:
+            continue
+        crawled_data[key].append({"type": meal, "raw_text": raw})
+    print(f"ERICA {key}: {len(crawled_data[key])} meals")
+    if not crawled_data[key]:
+        print("Page headings:", [h.get_text(" ", strip=True) for h in soup.find_all("h3")][:30])
+    time.sleep(1)
+if not any(crawled_data.values()):
+    raise ValueError("No ERICA meals found; refusing to publish")
+ 
 # ---------------------------------------------------------
 # [2단계] 스마트 구글 번역 & 식재료 태그 분석 단계
 # ---------------------------------------------------------
@@ -170,23 +131,51 @@ print("✅ 크롤링 및 파싱 완료. 스마트 번역 및 식재료 태그 �
 translator_en = GoogleTranslator(source='ko', target='en')
 translator_zh = GoogleTranslator(source='ko', target='zh-CN')
 
+# Persist successful translations in the existing committed dictionary.
+translation_cache = food_dict.setdefault("__full_menu_cache__", {})
+google_blocked = False
 def smart_translate(text, target_lang):
-    if not text: return ""
-    translator = translator_en if target_lang == 'en' else translator_zh
-    
-    # 1. 번역 전 가로채기 (커스텀 사전에 있는 단어 미리 치환)
+    global google_blocked
+    if not text:
+        return ""
+    cache_key = target_lang + ":" + text
+    if cache_key in translation_cache:
+        return translation_cache[cache_key]
+    original = text
+    key = os.getenv("AZURE_TRANSLATOR_KEY")
+    if key:
+        try:
+            hdr = {"Ocp-Apim-Subscription-Key": key, "Content-Type": "application/json"}
+            region = os.getenv("AZURE_TRANSLATOR_REGION")
+            if region:
+                hdr["Ocp-Apim-Subscription-Region"] = region
+            res = requests.post("https://api.cognitive.microsofttranslator.com/translate",
+                params={"api-version": "3.0", "from": "ko", "to": "zh-Hans" if target_lang == "zh-CN" else "en"},
+                headers=hdr, json=[{"Text": original}], timeout=20)
+            res.raise_for_status()
+            translated = res.json()[0]["translations"][0]["text"]
+            if translated:
+                translation_cache[cache_key] = translated
+                return translated
+        except Exception as e:
+            print("Official translator failed:", type(e).__name__)
     for ko_word, trans_dict in food_dict.items():
-        if ko_word in text and target_lang in trans_dict:
+        if ko_word != "__full_menu_cache__" and ko_word in text and target_lang in trans_dict:
             text = text.replace(ko_word, trans_dict[target_lang])
-            
-    # 2. 번역 실행
+    if google_blocked:
+        return text
+    translator = translator_en if target_lang == "en" else translator_zh
     try:
+        time.sleep(2)
         translated = translator.translate(text)
-        time.sleep(0.5) # 트래픽 제한 우회
-        return translated
+        if translated and translated != original:
+            translation_cache[cache_key] = translated
+            return translated
     except Exception as e:
-        print(f"🚨 {target_lang} 번역 실패: {e}")
-        return text 
+        print(f"Translation failed: {type(e).__name__}")
+        if "too many" in str(e).lower() or "429" in str(e):
+            google_blocked = True
+    return text
 
 final_weekly_menu = {}
 
@@ -229,4 +218,7 @@ for day_key, menus in crawled_data.items():
 with open('weekly_menu.json', 'w', encoding='utf-8') as f:
     json.dump(final_weekly_menu, f, ensure_ascii=False, indent=4)
     
+with open(dict_file, 'w', encoding='utf-8') as f:
+    json.dump(food_dict, f, ensure_ascii=False, indent=4)
+
 print("🎉 weekly_menu.json 파일이 완벽하게 생성되었습니다! (태그 기능 포함)")

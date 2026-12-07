@@ -34,6 +34,9 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: 학식 가져오는 파이썬 코드 실행!
+        env:
+          AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
+          AZURE_TRANSLATOR_REGION: ${{ secrets.AZURE_TRANSLATOR_REGION }}
         run: python cafeteria.py
 
       - name: 생성된 JSON 파일 및 관리 사전들을 깃허브에 저장(Commit & Push)하기

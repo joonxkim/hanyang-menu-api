@@ -1,15 +1,7 @@
 name: Update Cafeteria Menu
 
 on:
-  schedule:
-    # 1. KST 월요일 오전 6:00, 7:00 -> (UTC 일요일 21:00, 22:00)
-    - cron: '0 21,22 * * 0'
-    
-    # 2. KST 월요일 오전 7:40 -> (UTC 일요일 22:40)
-    - cron: '40 22 * * 0'
-    
-    # 3. KST 화요일~일요일 오전 7:00 -> (UTC 월요일~토요일 22:00)
-    - cron: '0 22 * * 1-6'
+  # Scheduled collection paused until an authorized source is available.
   workflow_dispatch:
 
 env:

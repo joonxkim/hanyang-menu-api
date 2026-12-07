@@ -101,7 +101,7 @@ def parse_dorm_week(html, expected_monday):
         for j in range(i + 1, len(tokens)):
             if tokens[j] in (target, "신소재공학관 식당"):
                 break
-            if week_heading.fullmatch(tokens[j]):
+            if week_heading.fullmatch(tokens[j]) or tokens[j:j+2] == ['이번주', '메뉴']:
                 candidates.append(j)
                 break
     if len(candidates) != 1:
@@ -160,23 +160,7 @@ def parse_dorm_week(html, expected_monday):
 
 response = requests.get(weekly_url, headers=headers, timeout=30)
 response.raise_for_status()
-try:
-    crawled_data = parse_dorm_week(response.text, monday.strftime('%Y-%m-%d'))
-except ValueError:
-    diagnostic = BeautifulSoup(response.text, 'html.parser')
-    print("HTTP status:", response.status_code, "Final URL:", response.url)
-    print("Page title:", diagnostic.title.get_text(strip=True) if diagnostic.title else "")
-    print("HTML length:", len(response.content))
-    print("Public page text:", " | ".join(diagnostic.stripped_strings)[:24000])
-    print("Script sources:", [tag.get("src") for tag in diagnostic.find_all("script") if tag.get("src")])
-    for tag in diagnostic.find_all("script"):
-        if not tag.get("src"):
-            script = tag.get_text()
-            if any(word in script.lower() for word in ("menu", "ajax", "fetch", "804")):
-                print("Menu script:", script[:10000])
-    for node in diagnostic.find_all(string=re.compile("제2학생생활관|이번주|이번 주"))[:12]:
-        print("Menu markup:", str(node.parent.parent)[:4000])
-    raise
+crawled_data = parse_dorm_week(response.text, monday.strftime('%Y-%m-%d'))
 
 # ---------------------------------------------------------
 # [2단계] 스마트 구글 번역 & 식재료 태그 분석 단계

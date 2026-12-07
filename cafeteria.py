@@ -81,68 +81,86 @@ for i in range(7):
 
 print("🔍 한양대 학식 주간 식단표 단일 크롤링을 시도합니다...")
 
-weekly_url = "https://www.hanyang.ac.kr/web/www/re13?p_p_id=kr_ac_hanyang_cafe_web_portlet_CafePortlet&p_p_lifecycle=0&p_p_state=normal&p_p_mode=view&_kr_ac_hanyang_cafe_web_portlet_CafePortlet_action=view"
+weekly_url = "https://fnb.hanyang.ac.kr/front/fnbmMdMenu"
 
-try:
-    response = requests.get(weekly_url, headers=headers, timeout=15)
-    response.raise_for_status()
-    soup = BeautifulSoup(response.text, 'html.parser')
-    
-    # 조식, 중식, 석식을 담고 있는 블록들 찾기
-    meal_blocks = soup.find_all('div', class_='hyu-list-body-item')
-    
-    for block in meal_blocks:
-        cols = block.find_all('div', class_='hyu-list-body-item-col')
-        if not cols or len(cols) < 8: continue # 타이틀 1칸 + 월~일 7칸 = 총 8칸
-        
-        # 첫 번째 칸에서 '조식', '중식', '석식' 추출
-        meal_type_tag = cols[0].find('h4')
-        if not meal_type_tag: continue
-        current_meal = meal_type_tag.get_text().strip()
-        
-        # 가로 데이터를 세로(요일별) 데이터로 매핑
-        for day_idx in range(7):
-            col_idx = day_idx + 1 # 월요일은 1번 인덱스, 화요일은 2번 인덱스...
-            day_col = cols[col_idx]
-            menu_ps = day_col.find_all('p')
-            
-            for p_tag in menu_ps:
-                menu_text = p_tag.get_text().strip()
-                if not menu_text or "사용자별 바로가기" in menu_text: continue
-                
-                # 따옴표(") 기준으로 분리
-                parts = menu_text.split('"')
-                if len(parts) >= 3:
-                    prefix = parts[0].strip()       
-                    main_mixed = parts[1].strip()   
-                    side_dishes = parts[2].strip()  
-                    
-                    eng_match = re.search(r'[a-zA-Z]', main_mixed)
-                    if eng_match:
-                        idx = eng_match.start()
-                        kor_main = main_mixed[:idx].strip()  
-                        eng_main = main_mixed[idx:].strip()  
-                    else:
-                        kor_main = main_mixed
-                        eng_main = ""
-                    
-                    parsed_menu = {
-                        "type": current_meal, 
-                        "prefix": prefix, 
-                        "kor_main": kor_main, 
-                        "eng_main": eng_main, 
-                        "side_dishes": side_dishes,
-                        "raw_text": None
-                    }
-                else:
-                    parsed_menu = {"type": current_meal, "raw_text": menu_text} if len(menu_text) > 5 else None
+def parse_dorm_week(html, expected_monday):
+    # Use visible text boundaries rather than undocumented CSS classes.
+    soup = BeautifulSoup(html, 'html.parser')
+    for node in soup(["script", "style", "noscript"]):
+        node.decompose()
+    tokens = [" ".join(t.split()) for t in soup.stripped_strings]
+    tokens = [t for t in tokens if t]
+    target = "제2학생생활관 식당"
+    week_heading = re.compile(r"^이번주\s*메뉴$")
+    date_pattern = re.compile(r"(\d{4}-\d{2}-\d{2})\s*\(월요일\)\s*~\s*(\d{4}-\d{2}-\d{2})")
+    # The weekly modal follows the dorm restaurant information.
+    candidates = []
+    for i, token in enumerate(tokens):
+        if token != target:
+            continue
+        for j in range(i + 1, len(tokens)):
+            if tokens[j] in (target, "신소재공학관 식당"):
+                break
+            if week_heading.fullmatch(tokens[j]):
+                candidates.append(j)
+                break
+    if len(candidates) != 1:
+        raise ValueError(f"Expected one dorm weekly menu, found {len(candidates)}")
+    start = candidates[0]
+    date_idx = None
+    for j in range(start + 1, min(start + 12, len(tokens))):
+        match = date_pattern.search(" ".join(tokens[j:j+5]))
+        if match:
+            if match.group(1) != expected_monday:
+                raise ValueError(f"Source week {match.group(1)} != {expected_monday}")
+            # Find the first weekday after the date range.
+            date_idx = j
+            break
+    if date_idx is None:
+        raise ValueError("Dorm weekly date range missing")
+    result = {key: [] for key in day_keys}
+    current_day = None
+    current_meal = None
+    chunks = []
+    seen_days = []
+    def flush():
+        if current_day is not None and current_meal and chunks:
+            raw = " ".join(chunks).strip()
+            if raw and raw not in ("-", ".", "등록된 메뉴가 없습니다."):
+                result[day_keys[current_day]].append({"type": current_meal, "raw_text": raw})
+    for token in tokens[date_idx:]:
+        if token in ("신소재공학관 식당", "이번주 메뉴", "이번주메뉴") or (token == "닫기" and current_day is not None):
+            break
+        if token in days_str:
+            flush()
+            idx = days_str.index(token)
+            if seen_days and idx <= seen_days[-1]:
+                raise ValueError("Unexpected weekday order")
+            seen_days.append(idx)
+            current_day, current_meal, chunks = idx, None, []
+        elif token in ("조식", "중식", "석식") and current_day is not None:
+            flush()
+            current_meal, chunks = token, []
+        elif current_meal and current_day is not None:
+            if token == "204":
+                break
+            chunks.append(token)
+    flush()
+    if seen_days != list(range(6)) and seen_days != list(range(7)):
+        raise ValueError(f"Incomplete dorm weekly menu: {seen_days}")
+    count = sum(map(len, result.values()))
+    if count == 0:
+        raise ValueError("No dorm meals found; refusing to overwrite JSON")
+    for key, meals in result.items():
+        types = [meal["type"] for meal in meals]
+        if len(types) != len(set(types)):
+            raise ValueError(f"Duplicate meal types: {key}")
+    print(f"Parsed {count} dorm meals for {expected_monday}")
+    return result
 
-                if parsed_menu:
-                    # 해당 요일의 주머니에 메뉴 넣기!
-                    crawled_data[day_keys[day_idx]].append(parsed_menu)
-
-except Exception as e:
-    print(f"🚨 크롤링 에러 발생: {e}")
+response = requests.get(weekly_url, headers=headers, timeout=30)
+response.raise_for_status()
+crawled_data = parse_dorm_week(response.text, monday.strftime('%Y-%m-%d'))
 
 # ---------------------------------------------------------
 # [2단계] 스마트 구글 번역 & 식재료 태그 분석 단계

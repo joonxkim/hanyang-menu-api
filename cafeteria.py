@@ -1,3 +1,9 @@
+# Temporary manual mode. Restore an authorized ERICA source before enabling automation.
+import sys
+if __name__ == "__main__":
+    print("Manual menu mode: automatic collection paused; existing JSON preserved.")
+    sys.exit(0)
+
 import requests
 from bs4 import BeautifulSoup
 import datetime
